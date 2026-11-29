@@ -8,6 +8,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer } from "./src/createServer.js";
 import { PathFilter } from "./src/pathfilter.js";
 import { parseCliArgs } from "./src/cli.js";
+import { recordChanges, registerChangesTool } from "./vault-changes.js";
 import { createWriteStream, existsSync, readFileSync, statSync } from "fs";
 import { join, posix, resolve } from "path";
 
@@ -16,10 +17,15 @@ const FILE = process.env.EXCLUDED_DIRS_FILE || "/config/excluded-dirs";
 // i.e. full note text), which also drops this process's stderr. Write straight
 // to the container's log (PID 1's stderr) instead.
 let logStream = null;
-try { logStream = createWriteStream("/proc/1/fd/2", { flags: "a" }); } catch { /* fall back */ }
+try {
+  logStream = createWriteStream("/proc/1/fd/2", { flags: "a" });
+  logStream.on("error", () => { logStream = null; });
+} catch { /* fall back */ }
 const log = (msg) => (logStream ? logStream.write(`[mcpvault] ${msg}\n`) : console.error(msg));
 const RECHECK_MS = 2000;
-const { vaultPathArg, readOnly } = parseCliArgs(process.argv.slice(2));
+const args = process.argv.slice(2);
+const recorder = args[0] === "--record-changes";
+const { vaultPathArg, readOnly } = parseCliArgs(recorder ? args.slice(1) : args);
 const vaultPath = resolve(vaultPathArg || process.cwd());
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
 
@@ -71,8 +77,15 @@ class ExcludingPathFilter extends PathFilter {
 }
 
 const pathFilter = new ExcludingPathFilter();
+if (recorder) {
+  await recordChanges(vaultPath, pathFilter, msg => console.error(`[vault-changes] ${msg}`));
+}
 const serverHandle = serveStdio(
-  () => createServer(vaultPath, { version, readOnly, pathFilter }),
+  () => {
+    const server = createServer(vaultPath, { version, readOnly, pathFilter });
+    registerChangesTool(server, vaultPath, pathFilter);
+    return server;
+  },
   { onerror: (error) => console.error(error) },
 );
 

@@ -91,6 +91,7 @@ Other subcommands: `vault-mcp.sh tools`, `vault-mcp.sh logs`, `vault-mcp.sh stop
 | `list_all_tags()` | All tags with counts (frontmatter + inline) |
 | `get_notes_info(paths)` | Size/dates metadata without content |
 | `get_vault_stats(recentCount?)` | Note/folder counts, recently modified files |
+| `list_vault_changes(after?, directory?, type?, limit?)` | Read the persistent file-change feed, optionally scoped to a directory tree |
 | `wiki_link(document)` | Resolve and read a `[[Wiki Link]]` |
 | `move_note(oldPath, newPath, overwrite?)` | Rename/move a note |
 | `move_file(oldPath, newPath, confirmOldPath, confirmNewPath)` | Move any file (binary-safe) |
@@ -113,6 +114,9 @@ For scripts/cron with no MCP session, use the Python client
 `scripts/vault_mcp.py` (`call`, `read_note`, `write_note`, `exists`); it
 talks to the container, bypasses the proxy and starts the container if it's
 down. `tasks-queue` and `sub-maxer` use it.
+
+For app integrations, see [the vault change feed contract](references/change-feed.md)
+for event fields, cursor handling, and server setup.
 
 ## Workflows
 
