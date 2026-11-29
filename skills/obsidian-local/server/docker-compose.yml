@@ -2,11 +2,15 @@
 # Obsidian app doesn't need to be running. Started on demand by
 # ../scripts/vault-mcp.sh ensure.
 name: obsidian-vault-mcp
-x-vault-mount: &vault-mount ${OBSIDIAN_VAULT_PATH:-/data/nextcloud_client/obsidian/lidaning}
+x-vault-mount: &vault-mount ${OBSIDIAN_VAULT_PATH:?set OBSIDIAN_VAULT_PATH in server/.env}
 x-vault-runtime: &vault-runtime
   image: obsidian-vault-mcp:latest
   restart: unless-stopped
   user: "${VAULT_UID:-1000}:${VAULT_GID:-1000}"   # match the vault's host owner
+  environment: &vault-environment
+    VAULT_CHANGES_SOURCE: *vault-mount
+    VAULT_EXCLUDED_DIRS: "${VAULT_EXCLUDED_DIRS?set VAULT_EXCLUDED_DIRS in server/.env}"
+    VAULT_CHANGES_DB: "${VAULT_CHANGES_DB:?set VAULT_CHANGES_DB in server/.env}"
   logging:
     options: { max-size: "10m", max-file: "2" }
 
@@ -18,12 +22,18 @@ services:
     ports:
       - "127.0.0.1:${OBSIDIAN_VAULT_MCP_PORT:-27125}:8000"
     volumes:
-      - ${OBSIDIAN_VAULT_PATH:-/data/nextcloud_client/obsidian/lidaning}:/vault
-      # excluded-dirs: vault folders the server never exposes (see start.js)
-      - ./config:/config:ro
-      - vault-change-state:/change-state
-    environment:
-      VAULT_CHANGES_SOURCE: *vault-mount
+      - &vault-bind
+        type: bind
+        source: *vault-mount
+        target: /vault
+        bind:
+          create_host_path: false
+      - &changes-bind
+        type: bind
+        source: "${VAULT_CHANGES_DIR:?set VAULT_CHANGES_DIR in server/.env}"
+        target: "${VAULT_CHANGES_DIR:?set VAULT_CHANGES_DIR in server/.env}"
+        bind:
+          create_host_path: false
     mem_limit: 256m
 
   obsidian-vault-changes:
@@ -32,14 +42,10 @@ services:
     depends_on: [obsidian-vault-mcp]
     command: ["node", "/usr/local/lib/node_modules/@bitbonsai/mcpvault/dist/start.js", "--record-changes", "/vault"]
     environment:
-      VAULT_CHANGES_SOURCE: *vault-mount
+      <<: *vault-environment
       VAULT_CHANGES_INTERVAL_MS: "${VAULT_CHANGES_INTERVAL_MS:-5000}"
     volumes:
-      - ${OBSIDIAN_VAULT_PATH:-/data/nextcloud_client/obsidian/lidaning}:/vault:ro
-      - ./config:/config:ro
-      - vault-change-state:/change-state
+      - <<: *vault-bind
+        read_only: true
+      - *changes-bind
     mem_limit: 256m
-
-volumes:
-  vault-change-state:
-    name: ${VAULT_CHANGES_VOLUME:-obsidian-vault-change-state}

@@ -3,7 +3,8 @@ import { lstat, opendir } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const databasePath = process.env.VAULT_CHANGES_DB || "/change-state/changes.sqlite";
+const databasePath = process.env.VAULT_CHANGES_DB;
+if (!databasePath) throw new Error("VAULT_CHANGES_DB must be set");
 const types = ["created", "modified", "deleted", "moved"];
 const toolName = "list_vault_changes";
 
@@ -72,12 +73,7 @@ export async function recordChanges(root, filter, log) {
     try {
       const feed = getFeed.get();
       if (feed && feed.source !== source) throw new Error("Change database belongs to another vault");
-      filter.reload();
-      const filterVersion = filter.mtime;
-      if (filter.failed) throw new Error("Vault path filter is unavailable");
       const current = await scan(root, filter);
-      filter.reload();
-      if (filter.failed || filter.mtime !== filterVersion) throw new Error("Vault path filter changed during scan");
 
       const observedAt = new Date().toISOString();
       const previous = new Map(getFiles.all().map(({ path, snapshot }) => [path, JSON.parse(snapshot)]));
@@ -139,9 +135,6 @@ function listChanges(source, filter, args = {}) {
     throw new Error("directory must be a vault-relative directory");
   }
   const scope = directory.replace(/\/+$/, "").replace(/\/{2,}/g, "/");
-  filter.reload();
-  if (filter.failed) throw new Error("Vault path filter is unavailable");
-  const filterVersion = filter.mtime;
   const matches = path => path && (!scope || path.startsWith(scope + "/"));
   const visible = path => path && filter.isAllowedForListing(path);
   const db = new DatabaseSync(databasePath, { readOnly: true });
@@ -177,7 +170,6 @@ function listChanges(source, filter, args = {}) {
       });
       if (events.length === limit) break;
     }
-    if (filter.failed || filter.mtime !== filterVersion) throw new Error("Vault path filter changed during query");
     return { streamId: feed.stream_id, scannedAt: feed.scanned_at, events, nextCursor,
       hasMore: nextCursor < highWaterMark };
   } finally {

@@ -22,8 +22,8 @@ Two MCP servers, one skill:
   files directly, so the Obsidian app does **not** need to be running.
   It's the `obsidian-vault-mcp` Docker container (`@bitbonsai/mcpvault`
   behind `supergateway`), built from this skill's `server/` dir. It serves
-  `http://127.0.0.1:27125/mcp` and mounts the vault
-  `/data/nextcloud_client/obsidian/lidaning` at `/vault`. Its tools show up as
+  `http://127.0.0.1:27125/mcp` and mounts the configured host vault
+  at `/vault`. Its tools show up as
   `mcp__obsidian-vault__*`. It is registered at **project scope** only, in
   `/data/apps/blank_dir/.mcp.json`. In any other project the native tools
   aren't loaded, so use `vault-mcp.sh call` (see "Calling the tools").
@@ -37,9 +37,10 @@ Two MCP servers, one skill:
 Helper script: `/data/apps/lidaning-skills/skills/obsidian-local/scripts/vault-mcp.sh`
 (referred to below as `vault-mcp.sh`).
 
-To use a different local vault, set `OBSIDIAN_VAULT_PATH` in `server/.env`
-and run `docker compose --env-file server/.env -f server/docker-compose.yml up -d`
-from the skill directory to apply the new mount.
+Set the host vault path, excluded folders, and optional deployment settings in
+`server/.env`, using [the example](server/.env.example) as a template.
+Environment variables override the file. Recreate both services after editing
+the settings. See [deployment and coverage](references/change-feed.md#deployment-and-coverage).
 
 ## Step 0 — ensure the server is up (every time the skill triggers)
 

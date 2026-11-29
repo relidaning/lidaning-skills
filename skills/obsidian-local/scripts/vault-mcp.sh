@@ -7,13 +7,16 @@
 set -euo pipefail
 
 SERVER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../server" && pwd)"
-PORT="${OBSIDIAN_VAULT_MCP_PORT:-27125}"
-BASE="http://127.0.0.1:$PORT"
-if [[ -z "${OBSIDIAN_VAULT_PATH:-}" && -f "$SERVER_DIR/.env" ]]; then
-  OBSIDIAN_VAULT_PATH="$(docker compose --env-file "$SERVER_DIR/.env" -f "$SERVER_DIR/docker-compose.yml" config --environment | sed -n 's/^OBSIDIAN_VAULT_PATH=//p')"
+COMPOSE=(docker compose --env-file /dev/null -f "$SERVER_DIR/docker-compose.yml")
+if [[ -f "$SERVER_DIR/.env" ]]; then
+  COMPOSE=(docker compose --env-file "$SERVER_DIR/.env" -f "$SERVER_DIR/docker-compose.yml")
 fi
-export OBSIDIAN_VAULT_PATH="${OBSIDIAN_VAULT_PATH:-/data/nextcloud_client/obsidian/lidaning}"
-export VAULT_UID="$(stat -c %u "$OBSIDIAN_VAULT_PATH")" VAULT_GID="$(stat -c %g "$OBSIDIAN_VAULT_PATH")"
+settings=$("${COMPOSE[@]}" config --environment)
+setting() {
+  sed -n "s/^$1=//p" <<< "$settings"
+}
+PORT="$(setting OBSIDIAN_VAULT_MCP_PORT)"
+BASE="http://127.0.0.1:${PORT:-27125}"
 
 healthy() { curl -sf --noproxy '*' -m 2 "$BASE/healthz" >/dev/null 2>&1; }
 
@@ -45,7 +48,12 @@ rpc() {  # rpc <method> <params-json>
 ensure() {
   if healthy; then echo "obsidian-vault MCP: already running at $BASE/mcp"; return; fi
   echo "obsidian-vault MCP: not running, starting container..." >&2
-  docker compose -f "$SERVER_DIR/docker-compose.yml" up -d --quiet-pull >&2 2>&1 | grep -vE "^ *#|Building|exporting" >&2 || true
+  local vault uid gid
+  vault="$(setting OBSIDIAN_VAULT_PATH)"
+  uid="$(setting VAULT_UID)"
+  gid="$(setting VAULT_GID)"
+  VAULT_UID="${uid:-$(stat -c %u -- "$vault")}" VAULT_GID="${gid:-$(stat -c %g -- "$vault")}" \
+    "${COMPOSE[@]}" up -d --build >&2
   for _ in $(seq 1 30); do healthy && break; sleep 1; done
   healthy || { echo "error: server did not become healthy; see: $0 logs" >&2; exit 1; }
   echo "obsidian-vault MCP: started at $BASE/mcp"
@@ -77,7 +85,7 @@ case "${1:-ensure}" in
   ensure) ensure; echo "tools:"; tools | sed 's/^/  /' ;;
   tools)  healthy || ensure >&2; tools ;;
   call)   shift; healthy || ensure >&2; call "$@" ;;
-  stop)   docker compose -f "$SERVER_DIR/docker-compose.yml" down ;;
-  logs)   docker compose -f "$SERVER_DIR/docker-compose.yml" logs --tail 50 ;;
+  stop)   "${COMPOSE[@]}" down ;;
+  logs)   "${COMPOSE[@]}" logs --tail 50 ;;
   *)      sed -n '2,6p' "$0"; exit 2 ;;
 esac
