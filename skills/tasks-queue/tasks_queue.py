@@ -547,7 +547,7 @@ def cmd_model(args):
 
 
 def cmd_switch(state, args):
-    """`on|off <task|type|all>... [--until WHEN]`."""
+    """Set selected switches, or enable only the named tasks in one write."""
     names, until = [], None
     i = 0
     while i < len(args):
@@ -560,13 +560,17 @@ def cmd_switch(state, args):
     if not names:
         raise SystemExit(f"usage: tasks_queue.py {state} <task|scheduling|consuming|all>... "
                          f"[--until WHEN]")
-    if until and state == "on":
+    if until and state != "off":
         raise SystemExit("--until goes with `off`")
     picked = pick_tasks(names)
     now = time.time()
     end = parse_until(until, now) if until else None
     if end is not None and end <= now:
         raise SystemExit("--until is in the past")
+    if state == "only":
+        write_switches({name: {"since": now, "until": None}
+                        for name, *_ in TASKS if name not in picked})
+        return cmd_tasks()
     off = read_switches()
     for n in picked:
         if state == "off":
@@ -596,8 +600,10 @@ def news_ran_today():
 
 def cmd_news_ran():
     os.makedirs(os.path.dirname(NEWS_DAY_PATH), exist_ok=True)
-    with open(NEWS_DAY_PATH, "w") as f:
+    tmp = NEWS_DAY_PATH + ".tmp"
+    with open(tmp, "w") as f:
         json.dump({"date": time.strftime("%Y-%m-%d")}, f)
+    os.replace(tmp, NEWS_DAY_PATH)
     return 0
 
 
@@ -683,7 +689,7 @@ if __name__ == "__main__":
         print("usage: tasks_queue.py next [--small] [--skip TEXT]...|news-ran|pick|list|"
               "mark <text>|news|optimize|optimize-done <app> <status> [note]|optimize-list|"
               "review|review-done <app> <done|failed> [open PR number]...|"
-              "tasks|on <task|type|all>...|off <task|type|all>... [--until WHEN]|"
+              "tasks|only <task|type|all>...|on <task|type|all>...|off <task|type|all>... [--until WHEN]|"
               "model <task|type|all>... <model id|default>",
               file=sys.stderr)
         sys.exit(2)
@@ -691,7 +697,7 @@ if __name__ == "__main__":
         sys.exit(cmd_tasks())
     elif sys.argv[1] == "model":
         sys.exit(cmd_model(sys.argv[2:]))
-    elif sys.argv[1] in ("on", "off"):
+    elif sys.argv[1] in ("on", "off", "only"):
         sys.exit(cmd_switch(sys.argv[1], sys.argv[2:]))
     elif sys.argv[1] == "next":
         sys.exit(cmd_next(sys.argv[2:]))

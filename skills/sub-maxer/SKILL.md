@@ -6,9 +6,10 @@ description: >
   Check if the background script exists, make one if it doesn't. Execute tasks follow the strategies.
   Work comes from the task queue (tasks-queue skill) when one is available; the tasks listed here
   are the defaults, run only when no task queue is available.
+  Use this skill to search, star, unstar or review saved news stories.
   Also trigger when the user wants to pause, disable, switch off, resume or re-enable sub-maxer,
   or to ignore / respect the weekly (7d) limit, or to turn back-to-back windows (b2b) on or off.
-argument-hint: "[scheduler on|off [--until T]] [weekly on|off [--until T]] [b2b on|off] [show] [status]"
+argument-hint: "[scheduler on|off [--until T]] [weekly on|off [--until T]] [b2b on|off] [show] [status] [news search|star|unstar]"
 ---
 
 # Sub-maxer
@@ -33,6 +34,9 @@ unchanged (`2h`, `3d`, `18:00`, `2026-10-01`).
 
 | arguments | runs |
 |---|---|
+| `news search [words...] [--starred] [--limit N] [--json]` | `./run_maxer_work.sh news search [words...] [--starred] [--limit N] [--json]` |
+| `news star ID` | `./run_maxer_work.sh news star ID` |
+| `news unstar ID` | `./run_maxer_work.sh news unstar ID` |
 | `scheduler off [--until T]` | `./run_maxer_work.sh off [--until T]` |
 | `scheduler on` | `./run_maxer_work.sh on` |
 | `weekly off [--until T]` | `./run_maxer_work.sh weekly off [--until T]` (ignore the 7d budget) |
@@ -147,6 +151,31 @@ or skill-bench trial runner is used to implement Codex support.
 References: [OpenAI app-server quota protocol](https://learn.chatgpt.com/docs/app-server),
 [non-interactive execution](https://learn.chatgpt.com/docs/non-interactive-mode).
 
+### Daily news only
+
+For a single Codex digest, run these commands from this skill directory.
+The first sets the shared queue switches for both providers. The last
+replaces only the Codex cron block.
+
+```bash
+python3 ../tasks-queue/tasks_queue.py only news-daily
+./run_maxer_work.sh --agent codex on
+./enroll_cron.sh install --agent codex --daily-news
+```
+
+Cron checks at 08:00, 12:00, 16:00 and 20:00 machine time. The first eligible
+slot collects up to three rotating topics with the current concurrency
+setting. A saved story completes the day. Later slots can catch up after
+sleep, quota limits or a failed batch. They exit before reading quota when
+the digest is disabled or complete. This mode skips Papers and its PDF
+uploads, filler, repository tasks and fallback work. It can start an unused
+Codex window directly with the digest and respects the normal quota limits.
+There are no opening pings or separate usage polls in this mode.
+
+Use `./run_maxer_work.sh --agent codex daily-news --dry-run` to check eligibility.
+The wrapper honors `OBSIDIAN_VAULT_PATH` and detects the desktop's
+`/data/nextcloud/obsidian/lidaning` when the legacy path is absent.
+
 ## Settings
 
 ```maxer-settings
@@ -251,7 +280,40 @@ Find the 10 most important markets and economy stories from the last 48 hours: c
 ### China tech
 Find the 10 most important stories from the last 48 hours on China's technology sector and economy: Chinese tech companies, AI labs, chips, policy.
 
-## Output (vault, written only when tasks run)
+## Output
+
+### Local news library
+
+Both agents save new stories to `skills/sub-maxer/data/sub-maxer.sqlite3`
+in the source checkout before appending the vault note. The first save or
+search creates the database. The Git-ignored file stays local. The `news`
+table keeps the first entry per local day, topic and URL. Each entry has a
+stable numeric ID and a star that survives repeat saves and vault archiving.
+Older vault notes aren't automatically imported.
+
+Use the offline commands below without starting a worker or checking quota.
+Search lists the newest 20 entries by default. Every word must appear in
+the collection date, topic or original entry (headline, URL, source,
+publication date and summary). Matching ignores case and supports partial
+words. Use the numeric ID shown beside a result to change its star.
+
+```text
+/sub-maxer news search
+/sub-maxer news search open source
+/sub-maxer news star 42
+/sub-maxer news search --starred
+/sub-maxer news search chips --starred
+/sub-maxer news unstar 42
+```
+
+For reuse, run this from the repository root to export every starred entry
+as a JSON array, including the original Markdown and Unix collection time.
+
+```bash
+python3 skills/sub-maxer/maxer.py news search --starred --limit 0 --json
+```
+
+### Vault output
 
 - `claude-maxer/news/YYYY-MM-DD.md`: all of the day's output in one note,
   one `## HH:MM · Task` section per task. Only the last 7 days stay there:

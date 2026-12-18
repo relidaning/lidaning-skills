@@ -67,11 +67,13 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 
 SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -83,6 +85,7 @@ STATE_DIR = os.path.expanduser("~/.claude/state")
 SNAPSHOT_PATH = os.path.join(STATE_DIR, "usage_snapshot.json")
 LOG_PATH = os.path.join(STATE_DIR, "claude-maxer.log.jsonl")
 ROTATION_PATH = os.path.join(STATE_DIR, "claude-maxer-rotation.json")
+NEWS_DB = os.path.join(os.path.realpath(SKILL_DIR), "data", "sub-maxer.sqlite3")
 BUDGET_PATH = os.path.join(STATE_DIR, "claude-maxer-day.json")
 PAUSE_PATH = os.path.join(STATE_DIR, "claude-maxer-off.json")  # present = paused
 WEEKLY_OFF_PATH = os.path.join(STATE_DIR, "claude-maxer-weekly-off.json")  # present = ignore 7d
@@ -449,16 +452,18 @@ def cmd_b2b(state, until):
     return 0
 
 
-def gate(u, now):
+def gate(u, now, *, daily_news=False):
     """(ok, reason) for starting more work right now."""
     off = paused(now)
     if off:
         return False, off
     if u["age"] > SNAPSHOT_MAX_AGE_S:
         return False, f"usage snapshot is {int(u['age'] / 60)} min old"
-    if not window_open(u, now):
+    # A scheduled digest may itself start an unused Codex window. No ping.
+    idle = daily_news and AGENT == "codex" and u["five_reset"] is None and u["five_pct"] == 0
+    if not idle and not window_open(u, now):
         return False, "no 5h window open (starting work now would open an off-schedule window)"
-    left_min = (u["five_reset"] - now) / 60
+    left_min = (u["five_reset"] - now) / 60 if not idle else float("inf")
     if left_min <= STOP_MARGIN_MIN:
         return False, f"window resets {hm(u['five_reset'])}, only {left_min:.0f} min left"
     if u["five_pct"] is not None and u["five_pct"] >= CFG["target_5h"]:
@@ -471,7 +476,7 @@ def gate(u, now):
     return True, "ok"
 
 
-def next_tasks(n, tasks):
+def next_tasks(n, tasks, *, advance=True):
     """Round-robin through the news tasks across runs, by title, so
     editing the list doesn't reset or skip the rotation badly."""
     if n < 1 or not tasks:
@@ -484,9 +489,16 @@ def next_tasks(n, tasks):
     titles = [t[1] for t in tasks]
     idx = titles.index(last) + 1 if last in titles else 0
     picked = [tasks[(idx + i) % len(tasks)] for i in range(min(n, len(tasks)))]
-    with open(ROTATION_PATH, "w") as f:
-        json.dump({"last": picked[-1][1]}, f)
+    if advance:
+        save_rotation(picked)
     return picked
+
+
+def save_rotation(picked):
+    if picked:
+        with open(ROTATION_PATH + ".tmp", "w") as f:
+            json.dump({"last": picked[-1][1]}, f)
+        os.replace(ROTATION_PATH + ".tmp", ROTATION_PATH)
 
 
 # ── task queue ─────────────────────────────────────────────────────────────
@@ -932,6 +944,100 @@ def fmt_tokens(t):
             f"{n(t['cacheReadInputTokens'])} cache read, {n(t['outputTokens'])} out")
 
 
+@contextmanager
+def news_db():
+    os.makedirs(os.path.dirname(NEWS_DB), exist_ok=True)
+    with closing(sqlite3.connect(NEWS_DB, timeout=15)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE IF NOT EXISTS news (
+            id INTEGER PRIMARY KEY, starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1)),
+            day TEXT NOT NULL, topic TEXT NOT NULL, collected_at REAL NOT NULL,
+            agent TEXT NOT NULL, headline TEXT NOT NULL, url TEXT NOT NULL,
+            source TEXT, published TEXT, summary TEXT NOT NULL, markdown TEXT NOT NULL,
+            UNIQUE (day, topic, url)
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS news_recent ON news(collected_at DESC, id DESC)")
+        db.execute("""CREATE INDEX IF NOT EXISTS news_starred
+                      ON news(collected_at DESC, id DESC) WHERE starred = 1""")
+        yield db
+
+
+def cmd_news(argv):
+    parser = argparse.ArgumentParser(prog="maxer.py news", description="Review local news offline")
+    commands = parser.add_subparsers(dest="action", required=True)
+    search = commands.add_parser("search", help="list recent stories matching all words")
+    search.add_argument("words", nargs="*")
+    search.add_argument("--starred", action="store_true")
+    search.add_argument("--limit", type=int, default=20, help="maximum results (0 for all)")
+    search.add_argument("--json", action="store_true", help="include all fields as JSON")
+    for action in ("star", "unstar"):
+        commands.add_parser(action).add_argument("id", type=int)
+    args = parser.parse_args(argv)
+    if args.action == "search" and args.limit < 0:
+        parser.error("--limit must be nonnegative")
+    try:
+        with news_db() as db:
+            if args.action != "search":
+                if not 0 < args.id < 2**63:
+                    parser.error("expected a positive SQLite story ID")
+                result = db.execute("UPDATE news SET starred = ? WHERE id = ?",
+                                    (args.action == "star", args.id))
+                if not result.rowcount:
+                    print(f"No story with ID {args.id}", file=sys.stderr)
+                    return 1
+                message = "Starred" if args.action == "star" else "Unstarred"
+                output = f"{message} #{args.id}"
+            else:
+                words = " ".join(args.words).casefold().split()
+                # Literal substring matching works for Chinese and punctuation like C++.
+                db.create_function("matches", 1, lambda text: all(w in text.casefold() for w in words))
+                filters = ["starred = 1"] if args.starred else []
+                if words:
+                    filters.append("matches(day || ' ' || topic || ' ' || markdown)")
+                where = " WHERE " + " AND ".join(filters) if filters else ""
+                rows = db.execute("SELECT * FROM news" + where +
+                                  " ORDER BY collected_at DESC, id DESC LIMIT ?", (args.limit or -1,))
+                if args.json:
+                    output = json.dumps([dict(row) for row in rows], ensure_ascii=False)
+                else:
+                    output = "\n".join(
+                        f"#{r['id']} {'★' if r['starred'] else '☆'} {r['day']} · {r['topic']} · "
+                        f"{r['headline']} · {r['source'] or r['agent']}\n  {r['url']}\n  {r['summary']}"
+                        for r in rows) or "No matching stories."
+    except (sqlite3.Error, OSError) as exc:
+        print(f"News database error: {exc}", file=sys.stderr)
+        return 1
+    print(output)
+    return 0
+
+
+def save_news(day, topic, started, body):
+    """Commit a topic in one transaction. Parallel workers use separate connections."""
+    rows = []
+    for block in re.split(r"\n(?=[ \t]*\d+\.\s)", body):
+        if not ENTRY.match(block):
+            continue
+        match = ENTRY_PARTS.match(block)
+        if match:
+            headline, url, source, published, summary = match.groups()
+        else:
+            # Keep linked stories even if the worker omitted source or date.
+            link = re.match(r"\s*\d+\.\s+\*\*\[(.+?)\]\((https?://\S+?)\)\*\*(.*)", block, re.S)
+            if not link:
+                raise ValueError("malformed news link")
+            headline, url, summary = link.groups()
+            source = published = None
+        rows.append((day, topic, started, AGENT, headline, url, source, published,
+                     summary.strip(), block.strip()))
+    if not rows:
+        raise ValueError("no linked entries in digest")
+    with news_db() as db:
+        db.executemany("""INSERT INTO news
+            (day, topic, collected_at, agent, headline, url, source, published, summary, markdown)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(day, topic, url) DO NOTHING""", rows)
+
+
 def run_task(slug, title, prompt, day, deadline, lookback=1, model=None):
     path = note_path(day)
     already = covered_titles(path, lookback)
@@ -951,7 +1057,11 @@ def run_task(slug, title, prompt, day, deadline, lookback=1, model=None):
     try:
         out = worker_output(p)
     except ValueError:
-        res["error"] = f"exit {p.returncode}, unparseable output"
+        # Keep CLI diagnostics useful without copying raw stderr or credentials into notes.
+        if "invalid transport" in (p.stderr or ""):
+            res["error"] = "Codex rejected an MCP transport in the worker configuration"
+        else:
+            res["error"] = f"exit {p.returncode}, unparseable output"
         return res
     res["cost"] = float(out.get("total_cost_usd") or 0)
     res["tokens"] = token_usage(out)
@@ -968,6 +1078,11 @@ def run_task(slug, title, prompt, day, deadline, lookback=1, model=None):
         if not ENTRY.findall(body):
             res["error"] = f"all {len(repeats)} papers were already proposed"
             return res
+    try:
+        save_news(day, title, started, body)
+    except (OSError, sqlite3.Error, ValueError) as e:
+        res["error"] = f"news database write failed: {e}"[:120]
+        return res
     heading = f"# News — {day}\n\nCollected by sub-maxer, one section per task.\n"
     try:
         vault_append(path, f"\n## {hm(started)} · {title}\n\n{body}\n", heading=heading)
@@ -1002,7 +1117,7 @@ PAPER_DUP_SCORE = 0.95
 PAPER_PROMPT_MAX = 400  # newest papers listed in the prompt as already covered
 ARXIV_ID = re.compile(r"(?:arxiv\.org|alphaxiv\.org|huggingface\.co)/(?:abs/|pdf/|papers/)?"
                       r"(\d{4}\.\d{4,5})")
-ENTRY_PARTS = re.compile(r"\s*\d+\.\s+\*\*\[(.+?)\]\((https?://[^)\s]+)\)\*\*"
+ENTRY_PARTS = re.compile(r"\s*\d+\.\s+\*\*\[(.+?)\]\((https?://\S+?)\)\*\*"
                          r"\s*·\s*(.*?)\s*·\s*(\S+)[ \t]*\n?(.*)", re.S)
 
 
@@ -1211,13 +1326,36 @@ def save_pdfs(docs):
 
 # ── commands ───────────────────────────────────────────────────────────────
 
-def cmd_run(dry_run):
+def daily_request():
+    # --small avoids even reading vault tasks or querying GitHub. Refuse
+    # filler, missing queue state and any future non-digest task kinds.
+    task = next_work(small=True)
+    if not task:
+        raise ValueError("daily news queue unavailable")
+    if task.get("kind") == "news" and task.get("why") == "daily":
+        return task
+    return None
+
+
+def cmd_run(dry_run, *, daily_news=False):
     with open(RUN_LOCK, "w") as lk:
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("another run is in progress")
             return 0
+        if daily_news:
+            if paused(time.time()) or not daily_request():
+                print("Daily news paused, disabled or already collected.")
+                return 0
+            if not os.path.isdir(VAULT_ROOT):
+                raise ValueError("news vault is not mounted")
+            news, src, daily = news_source()
+            # Papers has its own memory and uploads PDFs. This mode only
+            # fetches news and never falls back to the built-in task list.
+            news = [t for t in news if t[1] not in PAPER_TASKS]
+            if src != "tasks-queue" or not news:
+                raise ValueError("no usable news topics from tasks-queue")
         os.makedirs(WORK_DIR, exist_ok=True)
         # Before the usage gates: a run skipped for quota still tidies, since
         # moving files costs none.
@@ -1228,12 +1366,18 @@ def cmd_run(dry_run):
                 log("archive_error", error=str(e)[:200])
 
         u = fresh_usage()
-        ok, why = gate(u, time.time())
+        ok, why = gate(u, time.time(), daily_news=daily_news)
         if not ok:
             log("skip", reason=why, five=u["five_pct"], seven=u["seven_pct"])
             if not dry_run:
                 vault_decision(time.time(), u, f"- {hm(time.time())} run · skipped: {why} "
                                                f"(5h {u['five_pct']}%)")
+            return 0
+        reset = u["five_reset"]
+        reset_label = hm(reset) if reset else "pending first request"
+        if dry_run and daily_news:
+            print("DRY RUN: one daily news batch, up to", CFG["concurrency"], "topics")
+            print("Eligible topics:", ", ".join(t[1] for t in news))
             return 0
         if dry_run:
             print(f"DRY RUN: would start tasks — 5h {u['five_pct']}%, resets {hm(u['five_reset'])}, "
@@ -1254,12 +1398,11 @@ def cmd_run(dry_run):
 
         day = datetime.now().strftime("%Y-%m-%d")
         note = log_note(day)
-        reset = u["five_reset"]
-        deadline = reset - KILL_MARGIN_S
+        deadline = reset - KILL_MARGIN_S if reset else time.time() + CFG["task_timeout_min"] * 60
         start_five = u["five_pct"]
         vault_decision(
             time.time(), u,
-            f"\n### {hm(time.time())} run — window resets {hm(reset)}, "
+            f"\n### {hm(time.time())} run — window resets {reset_label}, "
             f"5h {u['five_pct']}%, 7d {u['seven_pct']}% (today's ceiling "
             f"{day_budget(u, time.time())['ceiling']}%"
             f"{', ignored: weekly switch is off' if weekly_ignored(time.time()) else ''}) · "
@@ -1271,12 +1414,13 @@ def cmd_run(dry_run):
         total_cost, tasks_done = 0.0, 0
         total_tokens = dict.fromkeys(TOKEN_KEYS, 0)
         tried = set()
-        news, src, daily = news_source()
+        if not daily_news:
+            news, src, daily = news_source()
         pinned = [t for t in news if t[1] in daily]
         rotating = [t for t in news if t[1] not in daily] or news
         vault_append(note, f"- news tasks from {src}\n")
         while True:
-            ok, why = gate(u, time.time())
+            ok, why = gate(u, time.time(), daily_news=daily_news)
             if not ok:
                 break
             # Never start a task expected to push 5h past target + overshoot:
@@ -1284,12 +1428,18 @@ def cmd_run(dry_run):
             room = CFG["target_5h"] + CFG["overshoot"] - (u["five_pct"] or 0)
             before = u["five_pct"] or 0
             # The queue decides what's next; this loop only checks that it fits.
-            skip = sorted(tried | {t for t, n in read_fails().items() if n >= MAX_VAULT_ATTEMPTS})
-            task = next_work(skip)
-            if task and ((task["kind"] == "vault" and room < per_vault)
-                         or (task["kind"] in ("review", "optimize") and room < per_opt)):
-                task = next_work(skip, small=True)
-            task = task or {"kind": "news", "why": "queue unreadable"}
+            if daily_news:
+                task = daily_request()
+                if not task:
+                    why = "daily news no longer requested"
+                    break
+            else:
+                skip = sorted(tried | {t for t, n in read_fails().items() if n >= MAX_VAULT_ATTEMPTS})
+                task = next_work(skip)
+                if task and ((task["kind"] == "vault" and room < per_vault)
+                             or (task["kind"] in ("review", "optimize") and room < per_opt)):
+                    task = next_work(skip, small=True)
+                task = task or {"kind": "news", "why": "queue unreadable"}
             if task["kind"] == "idle":  # everything left is switched off in the queue
                 why = task.get("why", "queue idle")
                 break
@@ -1317,13 +1467,20 @@ def cmd_run(dry_run):
                     break
                 # Daily-pinned tasks lead the day's first batch and never rotate.
                 first = pinned[:n] if task.get("why") == "daily" else []
-                batch = first + next_tasks(n - len(first), rotating)
-                queue_call("news-ran")
+                selected = next_tasks(n - len(first), rotating, advance=not daily_news)
+                batch = first + selected
+                if not daily_news:
+                    queue_call("news-ran")
                 with ThreadPoolExecutor(max_workers=len(batch)) as ex:
                     results = list(ex.map(lambda t: run_task(
                         *t, day, deadline, lookback=DAILY_LOOKBACK_DAYS if t in pinned else 1,
                         model=task.get("model")),
                         batch))
+                if daily_news and any(r.get("items") for r in results):
+                    recorded = queue_call("news-ran")
+                    if not recorded or recorded[0]:
+                        raise ValueError("could not record daily news completion")
+                    save_rotation(selected)
                 u = fresh_usage()
                 delta = (u["five_pct"] or 0) - before
                 if delta > 0:
@@ -1359,6 +1516,9 @@ def cmd_run(dry_run):
                 vault_append(note, line)
                 log("task", **r)
             vault_append(note, f"- 5h now {u['five_pct']}% (batch of {len(results)}: +{delta:.0f}pp)\n")
+            if daily_news:
+                why = "daily news saved" if tasks_done else "no news saved, retry next slot"
+                break
 
         cost_total = "cost n/a" if AGENT == "codex" else f"${total_cost:.2f}"
         vault_append(note, f"- stopped: {why}. {tasks_done} tasks, {cost_total}, "
@@ -1490,18 +1650,26 @@ def cmd_tick():
         return rc
 
 
+def cron_entry():
+    try:
+        cron = subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout
+    except OSError:
+        return ""
+    block = cron.partition(f"# BEGIN {AGENT}-maxer schedule")[2].partition(
+        f"# END {AGENT}-maxer schedule")[0]
+    return next((line for line in block.splitlines() if "run_maxer_work.sh" in line), "")
+
+
 def cmd_show():
     """The current settings only: both switches, the cron block and the
     Settings values. Reads local state; no usage fetch, no queue lookup."""
     now = time.time()
-    try:
-        cron = subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout
-    except OSError:
-        cron = ""
-    installed = f"# BEGIN {AGENT}-maxer schedule" in cron
+    installed = cron_entry()
     print(f"agent: {AGENT}")
     print(f"scheduler: {paused(now) or 'on'}"
           + ("" if installed else f"  (cron block NOT installed: ./enroll_cron.sh install --agent {AGENT})"))
+    if installed:
+        print("schedule:", installed)
     print(f"weekly limit: {weekly_ignored(now) or 'respected'}")
     print(f"back-to-back: {b2b_on(now) or 'off (windows open in pin hours only)'}")
     r = queue_call("tasks")
@@ -1516,7 +1684,9 @@ def cmd_show():
 def cmd_status():
     u = fresh_usage()
     now = time.time()
-    ok, why = gate(u, now)
+    entry = cron_entry()
+    digest = " --agent codex daily-news" in entry
+    ok, why = gate(u, now, daily_news=digest)
     b = day_budget(u, now, persist=False)
     print(f"agent: {AGENT}")
     print(f"switch: {paused(now) or 'on'}")
@@ -1526,6 +1696,12 @@ def cmd_status():
           f"  | 7d {u['seven_pct']}%  today's budget {b['budget']}pp "
           f"(from {b['seven_start']}% → ceiling {b['ceiling']}%, {b['days_left']} days left)")
     news, src, daily = news_source()
+    if digest:
+        print("schedule:", entry)
+        task = daily_request()
+        print("daily news:", ("eligible" if ok else why) if task else "disabled or already collected")
+        print("rotating topics:", ", ".join(t[1] for t in news if t[1] not in PAPER_TASKS))
+        return 0
     task = next_work(sorted(k for k, n in read_fails().items() if n >= MAX_VAULT_ATTEMPTS))
     print(f"queue's next task: {describe(task)}")
     print(f"news tasks from {src}: "
@@ -1544,8 +1720,10 @@ def cmd_status():
 
 
 def main():
-    ap = argparse.ArgumentParser(description="sub-maxer")
-    ap.add_argument("command", choices=["tick", "run", "open", "status", "show", "off", "on", "weekly", "b2b"])
+    if sys.argv[1:2] == ["news"]:
+        return cmd_news(sys.argv[2:])
+    ap = argparse.ArgumentParser(description="sub-maxer", epilog="Offline news: maxer.py news --help")
+    ap.add_argument("command", choices=["tick", "daily-news", "run", "open", "status", "show", "off", "on", "weekly", "b2b"])
     ap.add_argument("state", nargs="?", choices=["on", "off"], help="with weekly or b2b")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--until", help="with off, weekly off or b2b on: 2h, 3d, 30m, HH:MM, YYYY-MM-DD, 'YYYY-MM-DD HH:MM'")
@@ -1565,7 +1743,9 @@ def main():
         if not a.state:
             ap.error("b2b needs on or off")
         return cmd_b2b(a.state, a.until)
-    if a.command in ("tick", "run", "open", "status", "show"):
+    if a.command == "daily-news" and a.agent != "codex":
+        ap.error("daily-news requires --agent codex")
+    if a.command in ("tick", "daily-news", "run", "open", "status", "show"):
         try:
             use_skill()
         except (OSError, SkillError) as e:
@@ -1574,6 +1754,8 @@ def main():
             return 1
     if a.command == "tick":
         return cmd_tick()
+    if a.command == "daily-news":
+        return cmd_run(a.dry_run, daily_news=True)
     if a.command == "run":
         return cmd_run(a.dry_run)
     if a.command == "open":

@@ -13,7 +13,7 @@ description: >
   to switch a queue task on or off (optimize, review, news, vault, or every
   scheduling/consuming task at once). An unattended caller
   (sub-maxer) decides only when there is quota and asks it for work.
-argument-hint: "[tasks] [on|off <task|scheduling|consuming|all>... [--until T]] [model <task|type|all>... <id|default>]"
+argument-hint: "[tasks] [only|on|off <task|scheduling|consuming|all>... [--until T]] [model <task|type|all>... <id|default>]"
 ---
 
 # tasks-queue
@@ -35,6 +35,7 @@ and do nothing else. `--until T` passes through unchanged (`2h`, `3d`,
 |---|---|
 | `tasks` | `tasks_queue.py tasks` (every task: grade, task_type, on/off) |
 | `off <name>... [--until T]` | `tasks_queue.py off <name>... [--until T]` |
+| `only <name>...` | `tasks_queue.py only <name>...` (turn off every other task in the same write) |
 | `on <name>...` | `tasks_queue.py on <name>...` |
 | `model <name>... <id\|default>` | `tasks_queue.py model <name>... <id\|default>` (the model the task runs on) |
 
@@ -83,7 +84,7 @@ ends the run instead of falling back to its own default tasks.
 - News gets one early slot per day (the daily digest stays fresh), then
   drops below optimization. The queue remembers the day in
   `~/.claude/state/tasks-queue-news-day.json`; the caller reports it with
-  `news-ran` once it starts that batch.
+  `news-ran` at the start of a normal batch or after saving stories in daily-news mode.
 - Anything outside this queue, such as a caller's own built-in default
   tasks, ranks below all of it and runs only when the queue can't be read.
 - When the user asks what to work on, or wants to use leftover
@@ -117,6 +118,7 @@ python3 tasks_queue.py next [--small] [--skip "<vault task>"]...
                                         #   and type; {kind: idle} when the rest is off
 python3 tasks_queue.py tasks           # every task with grade, task_type, on/off, model
 python3 tasks_queue.py off <task|type|all>... [--until WHEN]   # pass over it in `next`
+python3 tasks_queue.py only news-daily   # enable the digest and disable all other tasks, including filler
 python3 tasks_queue.py on <task|type|all>...
 python3 tasks_queue.py model <task|type|all>... <model id|default>
 python3 tasks_queue.py news-ran         # today's news batch has started

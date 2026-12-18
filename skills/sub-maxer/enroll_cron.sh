@@ -12,7 +12,7 @@
 # (re-running replaces the block) and remove touches nothing else in the
 # crontab — the usage-polling entries and unrelated jobs are left alone.
 #
-# Usage: enroll_cron.sh [install|remove|status|print] [--agent claude|codex]
+# Usage: enroll_cron.sh [install|remove|status|print] [--agent claude|codex] [--daily-news]
 
 set -euo pipefail
 
@@ -21,16 +21,23 @@ RUNNER="$SKILL_DIR/run_maxer_work.sh"
 TICK_SCHEDULE="${MAXER_TICK_SCHEDULE:-*/10 * * * *}"
 ACTION="status"
 AGENT="claude"
+MODE=tick
 while (($#)); do
   case "$1" in
+    --daily-news) MODE=daily-news; shift ;;
     --agent)
       [[ $# -ge 2 ]] || { echo "--agent needs claude or codex" >&2; exit 2; }
       AGENT="$2"; shift 2 ;;
     install|remove|status|print) ACTION="$1"; shift ;;
-    *) echo "Usage: $0 [install|remove|status|print] [--agent claude|codex]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [install|remove|status|print] [--agent claude|codex] [--daily-news]" >&2; exit 2 ;;
   esac
 done
 [[ "$AGENT" == claude || "$AGENT" == codex ]] || { echo "Unknown agent: $AGENT" >&2; exit 2; }
+if [[ $MODE == daily-news ]]; then
+  [[ $AGENT == codex ]] || { echo "--daily-news requires --agent codex" >&2; exit 2; }
+  # Later slots are catch-ups. Once saved, the queue declines further runs.
+  TICK_SCHEDULE="${MAXER_TICK_SCHEDULE:-0 8,12,16,20 * * *}"
+fi
 LOG="/tmp/$AGENT-maxer-cron.log"
 BEGIN="# BEGIN $AGENT-maxer schedule (managed by enroll_cron.sh)"
 END="# END $AGENT-maxer schedule"
@@ -38,7 +45,7 @@ END="# END $AGENT-maxer schedule"
 block() {
   echo "$BEGIN"
   if [[ "$AGENT" == codex ]]; then
-    echo "$TICK_SCHEDULE $RUNNER --agent codex tick >> $LOG 2>&1"
+    echo "$TICK_SCHEDULE $RUNNER --agent codex $MODE >> $LOG 2>&1"
   else
     echo "$TICK_SCHEDULE $RUNNER tick >> $LOG 2>&1"
   fi

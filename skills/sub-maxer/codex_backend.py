@@ -146,7 +146,12 @@ def news_tool_overrides():
                  "--disable", "hooks"]
     for table, names in (("mcp_servers", servers), ("plugins", plugins)):
         for name in sorted(names):
-            overrides += ["-c", f"{table}.{json.dumps(name)}.enabled=false"]
+            # Codex splits -c keys on dots and keeps quote characters.
+            # Quoting creates a second, transportless server. Refuse names
+            # that cannot be addressed as one override segment.
+            if not name or "." in name or "=" in name or name.strip() != name:
+                raise CodexError(f"Cannot safely disable a {table} entry for news")
+            overrides += ["-c", f"{table}.{name}.enabled=false"]
     return overrides
 
 

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -111,13 +112,19 @@ class BackendTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 backend.parse_output(process)
 
+    def test_news_rejects_ambiguous_override_path(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, CODEX_HOME=home):
+            Path(home, "config.toml").write_text('[mcp_servers."one.two"]\nurl="http://unused"\n')
+            with self.assertRaises(backend.CodexError):
+                backend.news_tool_overrides()
+
     def test_news_disables_configured_mcp_plugins_and_shell(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, CODEX_HOME=home):
             Path(home, "config.toml").write_text('[mcp_servers.vault]\nurl="http://unused"\n'
                                                  '[plugins."some@plugin"]\nenabled=true\n')
             cmd = backend.worker_command("News", "test-model", news=True)
-        self.assertIn('mcp_servers."vault".enabled=false', cmd)
-        self.assertIn('plugins."some@plugin".enabled=false', cmd)
+        self.assertIn('mcp_servers.vault.enabled=false', cmd)
+        self.assertIn('plugins.some@plugin.enabled=false', cmd)
         self.assertIn("shell_tool", cmd)
         self.assertIn("read-only", cmd)
         self.assertNotIn("--add-dir", cmd)
@@ -132,6 +139,8 @@ class SchedulerTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.m = load("maxer")
+        self.assertEqual(Path(self.m.NEWS_DB), SKILL / "data/sub-maxer.sqlite3")
+        self.m.NEWS_DB = self.tmp.name + "/data/sub-maxer.sqlite3"
         self.modules = patch.dict(sys.modules, codex_backend=backend)
         self.modules.start()
         self.addCleanup(self.modules.stop)
@@ -195,6 +204,119 @@ class SchedulerTests(unittest.TestCase):
             self.m.cmd_tick()
             self.m.cmd_tick()
             opener.assert_called_once_with(False)
+
+    def test_news_shared_across_agents_and_retry_safe(self):
+        m = self.m
+        claude = load("maxer")
+        self.assertEqual(Path(claude.NEWS_DB), SKILL / "data/sub-maxer.sqlite3")
+        claude.NEWS_DB = m.NEWS_DB
+        body = ("1. **[Story](https://example.invalid/a_(b))** · 来源 · 2026-01-01\n"
+                "   First line.\n   Second line.\n\n"
+                "2. **[Other](https://example.invalid/other)**")
+        for agent in (claude, m):
+            agent.save_news("2026-01-02", "World", 123, body)
+        with contextlib.closing(sqlite3.connect(m.NEWS_DB)) as db:
+            rows = db.execute("SELECT agent, headline, url, source, published, summary "
+                              "FROM news ORDER BY url").fetchall()
+        self.assertEqual(rows, [
+            ("claude", "Story", "https://example.invalid/a_(b)", "来源", "2026-01-01",
+             "First line.\n   Second line."),
+            ("claude", "Other", "https://example.invalid/other", None, None, ""),
+        ])
+
+    def test_news_cli_search_and_stars_persist(self):
+        m = self.m
+        script = Path(self.tmp.name, "maxer.py")
+        script.write_bytes((SKILL / "maxer.py").read_bytes())
+        def news(*args, expected=0):
+            result = subprocess.run([sys.executable, str(script), "news", *args],
+                                    cwd=self.tmp.name, capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            return result.stdout
+
+        self.assertEqual(json.loads(news("search", "--json")), [])
+        body = "1. **[C++](https://example.invalid/a)** · 来源 · 2026-01-01\n   Straße"
+        m.save_news("2026-01-02", "World", 123, body)
+        m.save_news("2026-01-03", "Tech", 456, body)
+        self.assertIn("Tech", news("search", "--limit", "1"))
+        hits = json.loads(news("search", "world", "C++", "来源", "STRASSE", "--json"))
+        self.assertEqual(len(hits), 1)
+        key = str(hits[0]["id"])
+        news("star", key)
+        m.save_news("2026-01-02", "World", 789, body)
+        self.assertIn(f"#{key} ★", news("search", "--starred"))
+        starred = json.loads(news("search", "c++", "--starred", "--json", "--limit", "0"))
+        self.assertEqual(starred, [dict(hits[0], starred=1)])
+        news("unstar", key)
+        self.assertEqual(json.loads(news("search", "--starred", "--json")), [])
+        news("star", "999", expected=1)
+
+    def test_digest_once_after_success_without_ping_or_papers(self):
+        m = self.m
+        m.VAULT_ROOT = self.tmp.name
+        m.use_skill()
+        idle = dict(self.usage, five_pct=0, five_reset=None)
+        self.assertFalse(m.gate(idle, 1000)[0])
+        self.assertTrue(m.gate(idle, 1000, daily_news=True)[0])
+        self.assertFalse(m.gate(dict(idle, seven_pct=100), 1000, daily_news=True)[0])
+        Path(m.BUDGET_PATH).unlink(missing_ok=True)
+        # Use the real queue in a temporary home, even with filler enabled.
+        def reply(cmd, cwd, timeout):
+            self.assertIn("read-only", cmd)
+            self.assertNotIn("foundational paper", cmd[-1])
+            return output({"type": "item.completed", "item": {"type": "agent_message",
+                "text": "1. **[Example](https://example.invalid)** · Example · 2026-01-01"}},
+                {"type": "turn.completed"})
+        with patch.object(m, "fresh_usage", return_value=idle) as usage, \
+                patch.object(m, "execute_worker", return_value=output(rc=1)) as execute, \
+                patch.object(m, "ping") as ping, contextlib.redirect_stdout(io.StringIO()):
+            m.cmd_run(False, daily_news=True)
+            self.assertIsNotNone(m.daily_request())
+            self.assertFalse(Path(m.ROTATION_PATH).exists())
+            execute.reset_mock()
+            execute.side_effect = reply
+            with patch.object(m, "NEWS_DB", self.tmp.name):
+                m.cmd_run(False, daily_news=True)
+                self.assertIsNotNone(m.daily_request())
+                self.assertFalse(Path(m.ROTATION_PATH).exists())
+            execute.reset_mock()
+            m.cmd_run(False, daily_news=True)
+            self.assertEqual(execute.call_count, 3)
+            self.assertIsNone(m.daily_request())
+            self.assertEqual(json.loads(Path(m.ROTATION_PATH).read_text())["last"], "World")
+            self.assertEqual(len(list(Path(m.VAULT_ROOT, "claude-maxer/news").glob("*.md"))), 1)
+            with contextlib.closing(sqlite3.connect(m.NEWS_DB)) as db:
+                self.assertEqual(db.execute("SELECT count(DISTINCT topic) FROM news "
+                                            "WHERE agent = 'codex'").fetchone(), (3,))
+            usage.reset_mock()
+            m.cmd_run(False, daily_news=True)
+            usage.assert_not_called()
+            ping.assert_not_called()
+            self.assertEqual(execute.call_count, 3)
+
+    def test_only_daily_overrides_existing_switches_and_goes_idle(self):
+        m = self.m
+        self.assertEqual(m.queue_call("off", "all")[0], 0)
+        rc, rows = m.queue_call("only", "news-daily")
+        self.assertEqual(rc, 0)
+        self.assertEqual([line.split()[0] for line in rows.splitlines()
+                          if line.split()[3] == "on"], ["news-daily"])
+        self.assertNotEqual(m.queue_call("only", "typo")[0], 0)
+        self.assertEqual(m.next_work(small=True)["why"], "daily")
+        self.assertEqual(m.queue_call("news-ran")[0], 0)
+        self.assertEqual(m.next_work(small=True)["kind"], "idle")
+
+    def test_digest_rejects_other_work_and_unavailable_queue(self):
+        m = self.m
+        with patch.object(m, "fresh_usage") as usage, patch.object(m, "next_work") as work:
+            for kind in ("idle", "vault", "review", "optimize", "news"):
+                work.return_value = {"kind": kind, "why": "filler"}
+                m.cmd_run(False, daily_news=True)
+                work.assert_called_with(small=True)
+            work.return_value = None
+            with self.assertRaises(ValueError):
+                m.cmd_run(False, daily_news=True)
+            usage.assert_not_called()
 
     def test_weekly_target_and_reset_margin(self):
         self.assertTrue(self.m.gate(self.usage, 1000)[0])
@@ -260,6 +382,11 @@ class CronTests(unittest.TestCase):
         self.assertNotIn("--agent", default)
         self.assertIn("# BEGIN codex-maxer schedule", codex)
         self.assertIn("--agent codex tick >> /tmp/codex-maxer-cron.log", codex)
+        daily = subprocess.check_output([script, "print", "--agent", "codex", "--daily-news"],
+                                        text=True)
+        self.assertIn("0 8,12,16,20 * * *", daily)
+        self.assertIn("--agent codex daily-news", daily)
+        self.assertNotIn(" tick ", daily)
         invalid = subprocess.run([script, "print", "--agent", "wrong"], capture_output=True)
         self.assertEqual(invalid.returncode, 2)
 
