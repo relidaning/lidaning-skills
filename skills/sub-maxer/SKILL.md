@@ -133,7 +133,9 @@ state. There is no separate Codex usage-polling cron; each tick reads live quota
 
 The same pin-hour/last-hour policy applies to the returned reset times. Codex
 uses `codex_model` (or `MAXER_CODEX_MODEL`); leave it empty to use the CLI's
-configured default. Queue-provided Claude model IDs are ignored. The default
+configured default. News workers use `codex_news_model` (or
+`MAXER_CODEX_NEWS_MODEL`), which defaults to `gpt-6-luna`.
+Queue-provided Claude model IDs are ignored. The default
 quota bucket is `codex`; `MAXER_CODEX_LIMIT_ID` selects another explicitly known
 bucket. Ensure any configured model uses that bucket.
 
@@ -185,6 +187,7 @@ weekly_target: 95      # spend the week up to this 7d %, split into daily budget
 concurrency: 3         # tasks run in parallel per batch
 model: claude-opus-5-5 # fallback model: tasks-queue gives each task its own (tasks_queue.py tasks)
 codex_model:          # Codex only; empty = CLI configured default
+codex_news_model: gpt-6-luna
 budget_usd: 5          # per-task cost cap (claude -p --max-budget-usd)
 task_timeout_min: 25   # per-task time cap
 ```

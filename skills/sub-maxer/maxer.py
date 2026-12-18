@@ -118,6 +118,7 @@ DEFAULTS = {
     "concurrency": 3,
     "model": "claude-opus-5-5",
     "codex_model": "",  # empty = Codex CLI configured default
+    "codex_news_model": "gpt-6-luna",
     "budget_usd": "5",
     "task_timeout_min": 25,
 }
@@ -162,7 +163,8 @@ def select_agent(agent):
 def worker_command(prompt, model=None, news=False):
     if AGENT == "codex":
         from codex_backend import worker_command as command
-        return command(prompt, CFG["codex_model"], news=news)
+        codex_model = CFG["codex_news_model"] if news else CFG["codex_model"]
+        return command(prompt, codex_model, news=news)
     cmd = ["claude", "-p", prompt, "--model", model or CFG["model"],
            "--output-format", "json", "--max-budget-usd", CFG["budget_usd"]]
     if news:

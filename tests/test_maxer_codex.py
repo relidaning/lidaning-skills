@@ -164,6 +164,8 @@ class SchedulerTests(unittest.TestCase):
         self.assertNotIn("--max-budget-usd", cmd)
         self.m.CFG["codex_model"] = "chosen-codex-model"
         self.assertIn("chosen-codex-model", self.m.worker_command("task"))
+        news_cmd = self.m.worker_command("news", "claude-sonnet-5-5", news=True)
+        self.assertEqual(news_cmd[news_cmd.index("--model") + 1], "gpt-6-luna")
         original = load("maxer")
         self.assertEqual(original.AGENT, "claude")
         self.assertEqual(original.worker_command("task")[:2], ["claude", "-p"])
