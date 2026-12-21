@@ -165,12 +165,16 @@ python3 ../tasks-queue/tasks_queue.py only news-daily
 ./enroll_cron.sh install --agent codex --daily-news
 ```
 
-Cron checks at 08:00, 12:00, 16:00 and 20:00 machine time. The first eligible
-slot collects up to three rotating topics with the current concurrency
-setting. A saved story completes the day. Later slots can catch up after
-sleep, quota limits or a failed batch. They exit before reading quota when
-the digest is disabled or complete. This mode skips Papers and its PDF
-uploads, filler, repository tasks and fallback work. It can start an unused
+OS cron runs once at 07:00 local time. The Omarchy News service invokes
+the same command for catch-up when ready at or after 07:00. Both share a
+lock and check today's published sections before requesting quota. Target 18 items including five papers, three AI stories, two each for
+Community and Dev & open source and one for every other topic. Every
+queue topic runs daily in batches of up to three, starting with Papers
+(four trending AI papers and one classic) and AI. Attempt each missing
+section once per invocation. Only a complete edition marks news-ran. Codex daily
+uses local paper history and saves links without uploading PDFs. Use
+paper-fetch for requested downloads. This mode skips filler, repository
+tasks and fallback work. It can start an unused
 Codex window directly with the digest and respects the normal quota limits.
 There are no opening pings or separate usage polls in this mode.
 
@@ -260,30 +264,40 @@ of linked items, no invented URLs, skip items already in today's note), so a
 prompt only needs to say *what* to collect. Add, remove or reword freely.
 
 ### AI
-Find the 10 most important stories from the last 48 hours on AI and machine learning: model releases, research, AI companies, policy. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: Chinese labs and companies (DeepSeek, Alibaba, Tencent, ByteDance, Baidu, Zhipu, Moonshot, Huawei and peers), Chinese AI research and policy. For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 机器之心, 量子位, 36氪, 财新, IT之家) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the 3 most important stories from the last 48 hours on AI and machine learning: model releases, open models, agents, inference, evaluations and practical tools. Leave individual paper links to Papers. Search public Hugging Face releases, Hacker News, Reddit and X for developer signals, YouTube and TikTok for working demos, and 抖音 and 小红书 (RedNote) in Chinese for local uses. Include independent builders. Verify leads against primary releases, repositories or reproducible demos and link those sources. Skip inaccessible posts, unsupported claims, politics and market recaps. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
 
 ### Big tech
-Find the 10 most important stories from the last 48 hours on big tech (Apple, Google, Microsoft, Meta, Amazon, Nvidia, Tesla and peers): products, business, regulation. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: China's big tech (Huawei, Alibaba, Tencent, ByteDance, Xiaomi, Baidu, Meituan, BYD and peers). For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 36氪, 虎嗅, 财新, 第一财经, IT之家) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the single most important story from the last 48 hours on big tech (Apple, Google, Microsoft, Meta, Amazon, Nvidia, Tesla and peers): hardware, software, infrastructure and product launches. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
+
+### Community
+Find up to 2 distinct emerging tech projects and hands-on experiments from the last 48 hours. Look across Show HN on Hacker News, Hugging Face Spaces, GitHub, Reddit, X, YouTube and TikTok. Search in Chinese on 抖音 and 小红书 (RedNote) too. Aim for one global and one mainland China item in English. Favor small builders, open demos and useful workflows. Link public project pages, explain what people tried and verify claims. Skip inaccessible posts, hype, politics and market coverage. Never pad.
 
 ### World
-Find the 2 most important breaking world news stories from the last 48 hours: politics, conflicts, disasters, major international events.
+Find the single most important breaking world news story from the last 48 hours: politics, conflicts, disasters, major international events.
 
 ### Security
-Find the 10 most important cybersecurity stories from the last 48 hours: major breaches, actively exploited vulnerabilities, security research.
+Find the single most important cybersecurity story from the last 48 hours: major breaches, actively exploited vulnerabilities, security research.
 
 ### Dev & open source
-Find the 10 most important stories from the last 48 hours on software development and open source: languages, frameworks, dev tools, notable releases. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: Chinese open-source projects, developer tools and platforms (e.g. OpenHarmony, openEuler, TiDB, PaddlePaddle, Gitee, releases from Chinese companies). For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 开源中国 OSCHINA, InfoQ 中国, 思否, IT之家) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the 2 most important stories from the last 48 hours on software development and open source: languages, frameworks, dev tools, notable releases. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
 
 ### Science & space
-Find the 10 most important science and space stories from the last 48 hours: research breakthroughs, space missions, health and medicine. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: research from Chinese universities and CAS institutes, China's space programme (CNSA, Tiangong, Chang'e, commercial launchers), health and medicine in China. For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 科技日报, 中国科学报/科学网, 新华社, 澎湃新闻, 财新) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the single most important science or space story from the last 48 hours: research breakthroughs, space missions, health and medicine. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
 
 ### Markets
-Find the 10 most important markets and economy stories from the last 48 hours: central banks, major market moves, macro data, big deals.
+Find the single most consequential markets or economy story from the last 48 hours: central banks, major market moves, macro data, big deals.
 
 ### China tech
-Find the 10 most important stories from the last 48 hours on China's technology sector and economy: Chinese tech companies, AI labs, chips, policy.
+Find the single most important story from the last 48 hours on China's technology sector. Search in Chinese for chips, robotics, devices and consumer apps. Check 抖音 and 小红书 for real use and verify with original sources. Write in English.
 
-## Output
+## Daily task volume
+
+From the repository root, plot saved items per task in chronological order.
+A blank bar indicates zero items. Check the provider log for failure details.
+
+```bash
+jq -r 'select(.component=="sub-maxer" and .operation=="task") | [.timestamp, .agent, ("#" * .items), .success] | @tsv' logs/$(date +%F).log
+```
 
 ### Local news library
 

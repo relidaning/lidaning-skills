@@ -140,6 +140,7 @@ class SchedulerTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.m = load("maxer")
         self.assertEqual(Path(self.m.NEWS_DB), SKILL / "data/sub-maxer.sqlite3")
+        self.m.DAILY_LOG_DIR = self.tmp.name + "/logs"
         self.m.NEWS_DB = self.tmp.name + "/data/sub-maxer.sqlite3"
         self.modules = patch.dict(sys.modules, codex_backend=backend)
         self.modules.start()
@@ -253,7 +254,15 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(json.loads(news("search", "--starred", "--json")), [])
         news("star", "999", expected=1)
 
-    def test_digest_once_after_success_without_ping_or_papers(self):
+    def test_daily_limits_and_unique_links(self):
+        m = self.m
+        body = "\n".join(f"{i}. **[Story](https://example.org/{i//2})**" for i in range(10))
+        self.assertEqual(len(m.ENTRY.findall(m.compact_list(body, "AI"))), 3)
+        self.assertEqual(len(m.ENTRY.findall(m.compact_list(body, "Markets"))), 1)
+        self.assertIn("/2)", m.compact_list(body, "AI"))
+        self.assertIn("bot challenge", m.CONTRACT)
+
+    def test_digest_once_after_success_with_papers_without_ping(self):
         m = self.m
         m.VAULT_ROOT = self.tmp.name
         m.use_skill()
@@ -263,9 +272,15 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(m.gate(dict(idle, seven_pct=100), 1000, daily_news=True)[0])
         Path(m.BUDGET_PATH).unlink(missing_ok=True)
         # Use the real queue in a temporary home, even with filler enabled.
+        count = 4
         def reply(cmd, cwd, timeout):
             self.assertIn("read-only", cmd)
-            self.assertNotIn("foundational paper", cmd[-1])
+            if "foundational paper" in cmd[-1]:
+                text = "\n".join(f"{i}. **[Study {i}](https://example.invalid/{i})** · Lab · 2026-01-01\n"
+                                 f"   {'Trending' if i < 5 else 'Classic'} — Evidence."
+                                 for i in range(1, count + 1))
+                return output({"type": "item.completed", "item": {"type": "agent_message",
+                              "text": text}}, {"type": "turn.completed"})
             return output({"type": "item.completed", "item": {"type": "agent_message",
                 "text": "1. **[Example](https://example.invalid)** · Example · 2026-01-01"}},
                 {"type": "turn.completed"})
@@ -283,18 +298,29 @@ class SchedulerTests(unittest.TestCase):
                 self.assertFalse(Path(m.ROTATION_PATH).exists())
             execute.reset_mock()
             m.cmd_run(False, daily_news=True)
-            self.assertEqual(execute.call_count, 3)
+            self.assertEqual(execute.call_count, 10)
+            self.assertIsNotNone(m.daily_request())
+            self.assertFalse(Path(m.ROTATION_PATH).exists())
+            self.assertEqual(m.queue_call("news-ran")[0], 0)  # stale completion marker
+            count = 5
+            execute.reset_mock()
+            m.cmd_run(False, daily_news=True)
+            self.assertEqual(execute.call_count, 1)
+            note = next(Path(m.VAULT_ROOT, "claude-maxer/news").glob("*.md")).read_text()
+            self.assertEqual(note.count("Trending —"), 4)
+            self.assertEqual(note.count("Classic —"), 1)
+            self.assertEqual(note.count(" · AI\n"), 1)
             self.assertIsNone(m.daily_request())
-            self.assertEqual(json.loads(Path(m.ROTATION_PATH).read_text())["last"], "World")
+            self.assertFalse(Path(m.ROTATION_PATH).exists())
             self.assertEqual(len(list(Path(m.VAULT_ROOT, "claude-maxer/news").glob("*.md"))), 1)
             with contextlib.closing(sqlite3.connect(m.NEWS_DB)) as db:
                 self.assertEqual(db.execute("SELECT count(DISTINCT topic) FROM news "
-                                            "WHERE agent = 'codex'").fetchone(), (3,))
+                                            "WHERE agent = 'codex'").fetchone(), (10,))
             usage.reset_mock()
             m.cmd_run(False, daily_news=True)
             usage.assert_not_called()
             ping.assert_not_called()
-            self.assertEqual(execute.call_count, 3)
+            self.assertEqual(execute.call_count, 1)
 
     def test_only_daily_overrides_existing_switches_and_goes_idle(self):
         m = self.m
@@ -310,11 +336,13 @@ class SchedulerTests(unittest.TestCase):
 
     def test_digest_rejects_other_work_and_unavailable_queue(self):
         m = self.m
+        m.VAULT_ROOT = self.tmp.name
+        m.use_skill()
         with patch.object(m, "fresh_usage") as usage, patch.object(m, "next_work") as work:
             for kind in ("idle", "vault", "review", "optimize", "news"):
                 work.return_value = {"kind": kind, "why": "filler"}
                 m.cmd_run(False, daily_news=True)
-                work.assert_called_with(small=True)
+                work.assert_called_with(small=True, missing_news=True)
             work.return_value = None
             with self.assertRaises(ValueError):
                 m.cmd_run(False, daily_news=True)
@@ -386,7 +414,7 @@ class CronTests(unittest.TestCase):
         self.assertIn("--agent codex tick >> /tmp/codex-maxer-cron.log", codex)
         daily = subprocess.check_output([script, "print", "--agent", "codex", "--daily-news"],
                                         text=True)
-        self.assertIn("0 8,12,16,20 * * *", daily)
+        self.assertIn("0 7 * * *", daily)
         self.assertIn("--agent codex daily-news", daily)
         self.assertNotIn(" tick ", daily)
         invalid = subprocess.run([script, "print", "--agent", "wrong"], capture_output=True)

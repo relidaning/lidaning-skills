@@ -35,8 +35,8 @@ done
 [[ "$AGENT" == claude || "$AGENT" == codex ]] || { echo "Unknown agent: $AGENT" >&2; exit 2; }
 if [[ $MODE == daily-news ]]; then
   [[ $AGENT == codex ]] || { echo "--daily-news requires --agent codex" >&2; exit 2; }
-  # Later slots are catch-ups. Once saved, the queue declines further runs.
-  TICK_SCHEDULE="${MAXER_TICK_SCHEDULE:-0 8,12,16,20 * * *}"
+  # The desktop plugin checks for missed editions on startup.
+  TICK_SCHEDULE="${MAXER_TICK_SCHEDULE:-0 7 * * *}"
 fi
 LOG="/tmp/$AGENT-maxer-cron.log"
 BEGIN="# BEGIN $AGENT-maxer schedule (managed by enroll_cron.sh)"

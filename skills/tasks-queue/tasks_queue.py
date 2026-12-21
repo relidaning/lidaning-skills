@@ -607,7 +607,7 @@ def cmd_news_ran():
     return 0
 
 
-def next_task(skip=(), small=False):
+def next_task(skip=(), small=False, missing_news=False):
     """P1 an undone Tasks.md item, P2 today's first news batch, P3 an app's
     optimization PRs to review, else an app to optimize, P4 news as filler.
     `skip`: vault task texts the caller won't run (already tried, or failed
@@ -624,7 +624,7 @@ def next_task(skip=(), small=False):
                             "model": models["vault"], "text": text}
         except Exception as e:  # vault down: the other tiers still run
             print(f"note: Tasks.md unreadable ({e}); skipping P1", file=sys.stderr)
-    if task_on("news-daily", off) and not news_ran_today():
+    if task_on("news-daily", off) and (not news_ran_today() or (small and missing_news)):
         return {"kind": "news", "priority": "P2", "type": "scheduling",
                 "model": models["news-daily"], "why": "daily"}
     if not small:
@@ -649,7 +649,7 @@ def cmd_next(args):
             i += 1
             skip.append(args[i])
         i += 1
-    print(json.dumps(next_task(skip, small), ensure_ascii=False))
+    print(json.dumps(next_task(skip, small, "--missing-news" in args), ensure_ascii=False))
     return 0
 
 
@@ -686,7 +686,7 @@ def cmd_mark(target):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("usage: tasks_queue.py next [--small] [--skip TEXT]...|news-ran|pick|list|"
+        print("usage: tasks_queue.py next [--small [--missing-news]] [--skip TEXT]...|news-ran|pick|list|"
               "mark <text>|news|optimize|optimize-done <app> <status> [note]|optimize-list|"
               "review|review-done <app> <done|failed> [open PR number]...|"
               "tasks|only <task|type|all>...|on <task|type|all>...|off <task|type|all>... [--until WHEN]|"

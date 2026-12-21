@@ -84,7 +84,7 @@ ends the run instead of falling back to its own default tasks.
 - News gets one early slot per day (the daily digest stays fresh), then
   drops below optimization. The queue remembers the day in
   `~/.claude/state/tasks-queue-news-day.json`; the caller reports it with
-  `news-ran` at the start of a normal batch or after saving stories in daily-news mode.
+  `news-ran` at the start of a normal batch or after saving all planned sections in daily-news mode.
 - Anything outside this queue, such as a caller's own built-in default
   tasks, ranks below all of it and runs only when the queue can't be read.
 - When the user asks what to work on, or wants to use leftover
@@ -386,54 +386,53 @@ REVIEW: done
 P2 once a day, then P4.
  Each `### Title` is one task; its body says *what* to collect, and
 the caller adds output rules (numbered, linked items, no invented URLs).
-They rotate in order across runs. Add, remove or reword freely.
+Codex daily-news collects every topic every day. Its 07:00 OS cron run
+and plugin catch-up use `next --small --missing-news` only after detecting
+missing sections. This bypasses a stale date marker and honors the daily
+switch. Rotation and (daily) pins apply to general quota-filling runs.
 
-**World : domestic = 6 : 4** (the user's choice, 2026-10-13) in the four
-science/tech/AI tasks: AI, Big tech, Dev & open source, Science & space.
-"Domestic" is mainland China, searched in Chinese from Chinese-language
-outlets. Before this, domestic stories came only from `China tech`, one of
-eight rotating tasks (2 sections in 8 days), and that one read mostly
-English-language coverage (SCMP). The split is written into each prompt,
-because a task's prompt is only the text under its own `### Title`.
+Target 18 items including papers. Use social networks for discovery.
+Open a public, direct source before including any link. Skip bot checks,
+sign-in walls and paywalls. Keep summaries self-contained and concise.
+Seek roughly 60% global and 40% mainland China coverage across tech
+stories when credible sources allow it.
 
-A title ending in `(daily)` is pinned instead: it runs in every day's first
+In general runs a title ending in `(daily)` is pinned: it runs in every day's first
 batch, never as filler, so it produces exactly one section a day. Its
 prompt also gets the past 7 days' titles to skip, not just today's.
 
-Papers also has a memory: every paper it proposes is stored in rag-chroma's
-`papers` collection, listed in the next prompt as already covered, and a
-repeat that slips through anyway (same arXiv ID, or the same paper reworded
-or linked elsewhere) is dropped before the note is written. Each new paper
-with an arXiv ID also has its PDF uploaded to Nextcloud `papers/`, with no
-local copy kept (no summary note; papers without an arXiv ID are
-skipped). See sub-maxer's `maxer.py` (`PAPER_TASKS`, `save_pdfs`).
+Codex daily-news checks paper history locally and publishes links in the digest.
+Full runs also use rag-chroma and best-effort Nextcloud PDF storage.
 
 ### Papers (daily)
-Find the 5 AI, machine learning and deep learning research papers most worth reading right now. Each must be either very important (a major lab's model or technique report, or a result the field is actively building on) or clearly trending in the last 7 days (high on Hugging Face Daily Papers, alphaXiv or arXiv trending, or widely discussed on X, Reddit or Hacker News). Prefer papers from the last 2 weeks; include an older paper only if it newly became important. At least one of the 5, listed last, must instead be a foundational paper of any year that shaped how AI, machine learning or deep learning developed (for example backpropagation, AlexNet, dropout, Adam, the Transformer, scaling laws); vary the era and area from day to day, and for it the "Chosen because" sentence names what later work it inspired. Link the arXiv abstract page (arxiv.org/abs/…) when there is one, otherwise the paper's official page. Use the first author's lab or the org as Source and the submission date as the date. The first sentence says what the paper does; the second starts with "Chosen because" and gives the reason with its evidence (e.g. upvote count, who released it, or who is discussing it).
+Return exactly five distinct AI/ML papers. Items 1–4 must each be trending in the past seven days. Check Hugging Face Daily Papers and alphaXiv alongside Hacker News, X and Reddit discussion. Prefer submissions from the past fortnight. Give concrete, dated evidence of attention for each, never guessed counts. Item 5 alone is a foundational paper that shaped AI. Rotate era and topic and name a later development it inspired. Use the exact paper title as headline. Begin each indented summary with "Trending — " for items 1–4 or "Classic — " for item 5. Link the arXiv abstract page (arxiv.org/abs/…) when there is one, otherwise the paper's official page. Use the first author's lab or the org as Source and the submission date as the date. The first sentence says what the paper does; the second starts with "Chosen because" and gives the reason with its evidence (e.g. upvote count, who released it, or who is discussing it).
 
-### AI
-Find the 10 most important stories from the last 48 hours on AI and machine learning: model releases, research, AI companies, policy. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: Chinese labs and companies (DeepSeek, Alibaba, Tencent, ByteDance, Baidu, Zhipu, Moonshot, Huawei and peers), Chinese AI research and policy. For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 机器之心, 量子位, 36氪, 财新, IT之家) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+### AI (daily)
+Find the 3 most important stories from the last 48 hours on AI and machine learning: model releases, open models, agents, inference, evaluations and practical tools. Leave individual paper links to Papers. Search public Hugging Face releases, Hacker News, Reddit and X for developer signals, YouTube and TikTok for working demos, and 抖音 and 小红书 (RedNote) in Chinese for local uses. Include independent builders. Verify leads against primary releases, repositories or reproducible demos and link those sources. Skip inaccessible posts, unsupported claims, politics and market recaps. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
 
 ### Big tech
-Find the 10 most important stories from the last 48 hours on big tech (Apple, Google, Microsoft, Meta, Amazon, Nvidia, Tesla and peers): products, business, regulation. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: China's big tech (Huawei, Alibaba, Tencent, ByteDance, Xiaomi, Baidu, Meituan, BYD and peers). For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 36氪, 虎嗅, 财新, 第一财经, IT之家) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the single most important story from the last 48 hours on big tech (Apple, Google, Microsoft, Meta, Amazon, Nvidia, Tesla and peers): hardware, software, infrastructure and product launches. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
+
+### Community
+Find up to 2 distinct emerging tech projects and hands-on experiments from the last 48 hours. Look across Show HN on Hacker News, Hugging Face Spaces, GitHub, Reddit, X, YouTube and TikTok. Search in Chinese on 抖音 and 小红书 (RedNote) too. Aim for one global and one mainland China item in English. Favor small builders, open demos and useful workflows. Link public project pages, explain what people tried and verify claims. Skip inaccessible posts, hype, politics and market coverage. Never pad.
 
 ### World
-Find the 2 most important breaking world news stories from the last 48 hours: politics, conflicts, disasters, major international events.
+Find the single most important breaking world news story from the last 48 hours: politics, conflicts, disasters, major international events.
 
 ### Security
-Find the 10 most important cybersecurity stories from the last 48 hours: major breaches, actively exploited vulnerabilities, security research.
+Find the single most important cybersecurity story from the last 48 hours: major breaches, actively exploited vulnerabilities, security research.
 
 ### Dev & open source
-Find the 10 most important stories from the last 48 hours on software development and open source: languages, frameworks, dev tools, notable releases. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: Chinese open-source projects, developer tools and platforms (e.g. OpenHarmony, openEuler, TiDB, PaddlePaddle, Gitee, releases from Chinese companies). For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 开源中国 OSCHINA, InfoQ 中国, 思否, IT之家) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the 2 most important stories from the last 48 hours on software development and open source: languages, frameworks, dev tools, notable releases. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
 
 ### Science & space
-Find the 10 most important science and space stories from the last 48 hours: research breakthroughs, space missions, health and medicine. Make 6 of the 10 world stories and 4 domestic (mainland China) ones: research from Chinese universities and CAS institutes, China's space programme (CNSA, Tiangong, Chang'e, commercial launchers), health and medicine in China. For the domestic ones, search in Chinese and use Chinese-language outlets (e.g. 科技日报, 中国科学报/科学网, 新华社, 澎湃新闻, 财新) rather than foreign coverage of China; keep headlines and summaries in English. List the world stories first, then the domestic ones. If the window has fewer than 4 real domestic stories, fill the rest with world stories instead of padding.
+Find the single most important science or space story from the last 48 hours: research breakthroughs, space missions, health and medicine. Seek both global and mainland China developments. Search Chinese sources in Chinese and write in English.
 
 ### Markets
-Find the 10 most important markets and economy stories from the last 48 hours: central banks, major market moves, macro data, big deals.
+Find the single most consequential markets or economy story from the last 48 hours: central banks, major market moves, macro data, big deals.
 
 ### China tech
-Find the 10 most important stories from the last 48 hours on China's technology sector and economy: Chinese tech companies, AI labs, chips, policy.
+Find the single most important story from the last 48 hours on China's technology sector. Search in Chinese for chips, robotics, devices and consumer apps. Check 抖音 and 小红书 for real use and verify with original sources. Write in English.
 
 ## Operational notes
 

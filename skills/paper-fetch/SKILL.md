@@ -129,6 +129,8 @@ search hit.
 7. Delete the temp PDF once it is uploaded and the note is written.
 
 ### "What's new / trending this week?"
+For the scheduled digest, edit tasks-queue → Papers (daily). Sub-maxer daily-news publishes four trending links and one classic in the News reader. This on-demand download workflow is separate.
+
 
 HF `daily_papers` for today and recent dates; dedupe, present upvotes + titles.
 

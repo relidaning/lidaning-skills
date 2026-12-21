@@ -249,10 +249,22 @@ def use_skill():
 
 # ── small helpers ──────────────────────────────────────────────────────────
 
+DAILY_LOG_DIR = os.path.abspath(os.path.join(SKILL_DIR, "../../logs"))
+
+
 def log(status, **fields):
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(LOG_PATH, "a") as f:
         f.write(json.dumps({"ts": time.time(), "status": status, **fields}) + "\n")
+    try:
+        os.makedirs(DAILY_LOG_DIR, exist_ok=True)
+        with open(os.path.join(DAILY_LOG_DIR, f"{datetime.now():%Y-%m-%d}.log"), "a") as f:
+            f.write(json.dumps({"timestamp": datetime.now().astimezone().isoformat(),
+                                "component": "sub-maxer", "agent": AGENT,
+                                "operation": status, "items": fields.get("items", 0),
+                                "success": not fields.get("error")}) + "\n")
+    except OSError as exc:
+        print(f"daily log unavailable: {exc}", file=sys.stderr)
     print(f"[{datetime.now():%H:%M:%S}] {status} {json.dumps(fields, ensure_ascii=False)}")
 
 
@@ -539,10 +551,12 @@ def read_fails():
         return {}
 
 
-def next_work(skip=(), small=False):
+def next_work(skip=(), small=False, missing_news=False):
     """The queue's next task ({kind: vault|news|review|optimize, ...}), or None if
     the queue can't be read. `skip`: vault tasks not to hand out."""
     args = ["next"] + (["--small"] if small else [])
+    if missing_news:
+        args.append("--missing-news")
     for t in skip:
         args += ["--skip", t]
     r = queue_call(*args)
@@ -893,12 +907,32 @@ CONTRACT = (
     "\n\n---\nYou are running unattended. Your reply is saved verbatim into a notes vault, "
     "so reply with nothing except a numbered list: no preamble, no closing remarks, no "
     "English-practice block. You have only WebSearch and WebFetch. Run several different "
-    "searches and open sources to confirm details. Only include an item if you actually saw "
-    "its URL in a search result or opened it; never invent a URL, a date, or a detail.\n\n"
+    "searches. Open each final URL and verify the article text is readable without login, "
+    "CAPTCHA, a bot challenge or payment. Use social platforms for discovery only. "
+    "Replace blocked links with direct public reports, official documentation, repositories "
+    "or papers. Skip unverifiable items. No tag pages, roundup pages, repeated URLs, "
+    "citation tokens or tracking parameters. Never invent a URL, a date, or a detail.\n\n"
     "Format, exactly, one entry per item:\n"
     "1. **[Headline in your own words](https://source.url)** · Source · YYYY-MM-DD\n"
-    "   One or two sentences: what it is and why it matters."
+    "   Indent with three spaces. In 20–35 words explain what changed and why it matters."
 )
+
+
+DAILY_LIMITS = {"Papers": 5, "AI": 3, "Community": 2, "Dev & open source": 2}
+
+
+def compact_list(body, topic):
+    """Enforce topic budgets even if a worker returns extra results."""
+    kept, urls = [], set()
+    for block in re.split(r"\n(?=[ \t]*\d+\.\s)", body):
+        link = re.match(r"\s*\d+\.\s+\*\*\[.+?\]\((https?://\S+?)\)\*\*", block)
+        if not link or link[1] in urls:
+            continue
+        urls.add(link[1])
+        kept.append(re.sub(r"^\s*\d+\.", f"{len(kept)+1}.", block.strip()))
+        if len(kept) >= DAILY_LIMITS.get(topic, 1):
+            break
+    return "\n\n".join(kept)
 
 
 def list_only(text):
@@ -1040,10 +1074,19 @@ def save_news(day, topic, started, body):
             ON CONFLICT(day, topic, url) DO NOTHING""", rows)
 
 
-def run_task(slug, title, prompt, day, deadline, lookback=1, model=None):
+def run_task(slug, title, prompt, day, deadline, lookback=1, model=None, local_only=False):
     path = note_path(day)
     already = covered_titles(path, lookback)
-    seen = papers_seen() if title in PAPER_TASKS else None
+    seen = None
+    if title in PAPER_TASKS:
+        if local_only:
+            seen = {}
+            if os.path.isfile(NEWS_DB):
+                with news_db() as db:
+                    rows = db.execute("SELECT headline,url,day FROM news WHERE topic='Papers' AND day < ?", (day,))
+                    seen = {paper_id(r["url"]): {"title": r["headline"], "proposed": r["day"]} for r in rows}
+        else:
+            seen = papers_seen() or {}
     if seen:
         already += papers_already(seen)
     cmd = worker_command(build_prompt(prompt, already), model, news=True)
@@ -1073,12 +1116,15 @@ def run_task(slug, title, prompt, day, deadline, lookback=1, model=None):
         res["error"] = (out.get("subtype") or "no linked entries in reply")[:120]
         return res
     body, docs = list_only(text), []
+    if local_only and title not in PAPER_TASKS:
+        body = compact_list(body, title)
     if seen is not None:
-        body, repeats, docs = filter_papers(body, day, seen)
+        body, repeats, docs = filter_papers(body, day, seen, semantic=not local_only)
         if repeats:
             log("papers_repeat", titles=repeats)
-        if not ENTRY.findall(body):
-            res["error"] = f"all {len(repeats)} papers were already proposed"
+        labels = [d["metadata"]["kind"] for d in docs]
+        if len(ENTRY.findall(body)) != 5 or labels != ["recent"] * 4 + ["foundational"]:
+            res["error"] = "expected four distinct Trending papers and one Classic"
             return res
     try:
         save_news(day, title, started, body)
@@ -1091,7 +1137,7 @@ def run_task(slug, title, prompt, day, deadline, lookback=1, model=None):
     except Exception as e:
         res["error"] = f"vault write failed: {e}"[:120]
         return res
-    if docs:
+    if docs and not local_only:
         store_papers(docs)
         res["pdfs"] = save_pdfs(docs)
     res["items"] = len(ENTRY.findall(body))
@@ -1157,7 +1203,7 @@ def papers_already(seen):
     return [f"{m.get('title', pid)} ({pid})" for pid, m in newest[:PAPER_PROMPT_MAX]]
 
 
-def filter_papers(body, day, seen):
+def filter_papers(body, day, seen, *, semantic=True):
     """(body, repeats, docs): the entries not proposed before, renumbered;
     the titles dropped as repeats; and the new papers to store once the
     note is written."""
@@ -1178,7 +1224,7 @@ def filter_papers(body, day, seen):
         if title_key(title) in titles | {title_key(d["metadata"]["title"]) for d in docs}:
             repeats.append(title)
             continue
-        if seen:
+        if semantic and seen:
             try:
                 hit = rag("rag_search", {"query": content, "k": 1, "mode": "vector",
                                          "collection": PAPERS_COLLECTION})["results"]
@@ -1188,10 +1234,12 @@ def filter_papers(body, day, seen):
                 repeats.append(f"{title} (≈ {hit[0]['metadata'].get('title', hit[0]['id'])})")
                 continue
         kept.append(block)
-        recent = date[:4].isdigit() and int(date[:4]) >= int(day[:4]) - 1
+        match = re.match(r"[\s*_]*(trending|classic)\b", rest, re.I)
+        label = match[1].lower() if match else ""
+        kind = {"trending": "recent", "classic": "foundational"}.get(label)
         docs.append({"id": pid, "content": content, "metadata": {
             "title": title, "url": url, "source": source, "date": date, "proposed": day,
-            "kind": "recent" if recent else "foundational"}})
+            "kind": kind}})
     n = 0
     for i, block in enumerate(kept):
         if re.match(r"\s*\d+\.\s", block):
@@ -1328,10 +1376,21 @@ def save_pdfs(docs):
 
 # ── commands ───────────────────────────────────────────────────────────────
 
-def daily_request():
+def saved_topics(day):
+    """Read the actual publication, independent of reader dismissals and queue state."""
+    try:
+        with open(os.path.join(VAULT_ROOT, note_path(day))) as f:
+            parts = re.split(r"^## [0-9:]+ · (.+)$", f.read(), flags=re.M)
+    except FileNotFoundError:
+        return set()
+    return {topic for topic, body in zip(parts[1::2], parts[2::2])
+            if len(ENTRY.findall(body)) >= (5 if topic in PAPER_TASKS else 1)}
+
+
+def daily_request(*, missing=False):
     # --small avoids even reading vault tasks or querying GitHub. Refuse
     # filler, missing queue state and any future non-digest task kinds.
-    task = next_work(small=True)
+    task = next_work(small=True, missing_news=missing)
     if not task:
         raise ValueError("daily news queue unavailable")
     if task.get("kind") == "news" and task.get("why") == "daily":
@@ -1347,17 +1406,19 @@ def cmd_run(dry_run, *, daily_news=False):
             print("another run is in progress")
             return 0
         if daily_news:
-            if paused(time.time()) or not daily_request():
-                print("Daily news paused, disabled or already collected.")
+            if paused(time.time()):
                 return 0
             if not os.path.isdir(VAULT_ROOT):
                 raise ValueError("news vault is not mounted")
             news, src, daily = news_source()
-            # Papers has its own memory and uploads PDFs. This mode only
-            # fetches news and never falls back to the built-in task list.
-            news = [t for t in news if t[1] not in PAPER_TASKS]
             if src != "tasks-queue" or not news:
                 raise ValueError("no usable news topics from tasks-queue")
+            day = datetime.now().strftime("%Y-%m-%d")
+            saved = saved_topics(day)
+            pending = [t for t in news if t[1] not in saved]
+            if not pending or not daily_request(missing=True):
+                print("Daily news disabled or already collected.")
+                return 0
         os.makedirs(WORK_DIR, exist_ok=True)
         # Before the usage gates: a run skipped for quota still tidies, since
         # moving files costs none.
@@ -1378,8 +1439,8 @@ def cmd_run(dry_run, *, daily_news=False):
         reset = u["five_reset"]
         reset_label = hm(reset) if reset else "pending first request"
         if dry_run and daily_news:
-            print("DRY RUN: one daily news batch, up to", CFG["concurrency"], "topics")
-            print("Eligible topics:", ", ".join(t[1] for t in news))
+            print("DRY RUN: all missing daily topics, up to", CFG["concurrency"], "at once")
+            print("Eligible topics:", ", ".join(t[1] for t in pending))
             return 0
         if dry_run:
             print(f"DRY RUN: would start tasks — 5h {u['five_pct']}%, resets {hm(u['five_reset'])}, "
@@ -1398,7 +1459,8 @@ def cmd_run(dry_run, *, daily_news=False):
                 print(build_prompt(news[0][2], [])[:900])
             return 0
 
-        day = datetime.now().strftime("%Y-%m-%d")
+        if not daily_news:
+            day = datetime.now().strftime("%Y-%m-%d")
         note = log_note(day)
         deadline = reset - KILL_MARGIN_S if reset else time.time() + CFG["task_timeout_min"] * 60
         start_five = u["five_pct"]
@@ -1419,7 +1481,9 @@ def cmd_run(dry_run, *, daily_news=False):
         if not daily_news:
             news, src, daily = news_source()
         pinned = [t for t in news if t[1] in daily]
-        rotating = [t for t in news if t[1] not in daily] or news
+        rotating = [t for t in news if t[1] not in daily]
+        if not rotating:
+            rotating = news
         vault_append(note, f"- news tasks from {src}\n")
         while True:
             ok, why = gate(u, time.time(), daily_news=daily_news)
@@ -1431,7 +1495,12 @@ def cmd_run(dry_run, *, daily_news=False):
             before = u["five_pct"] or 0
             # The queue decides what's next; this loop only checks that it fits.
             if daily_news:
-                task = daily_request()
+                if datetime.now().strftime("%Y-%m-%d") != day:
+                    why = "edition date changed"
+                    break
+                deadline = (u["five_reset"] - KILL_MARGIN_S if u["five_reset"]
+                            else time.time() + CFG["task_timeout_min"] * 60)
+                task = daily_request(missing=True)
                 if not task:
                     why = "daily news no longer requested"
                     break
@@ -1469,24 +1538,27 @@ def cmd_run(dry_run, *, daily_news=False):
                     break
                 # Daily-pinned tasks lead the day's first batch and never rotate.
                 first = pinned[:n] if task.get("why") == "daily" else []
-                selected = next_tasks(n - len(first), rotating, advance=not daily_news)
-                batch = first + selected
-                if not daily_news:
+                if daily_news:
+                    batch, pending = pending[:n], pending[n:]
+                else:
+                    batch = first + next_tasks(n - len(first), rotating)
                     queue_call("news-ran")
-                with ThreadPoolExecutor(max_workers=len(batch)) as ex:
+                with ThreadPoolExecutor(max_workers=max(1, len(batch))) as ex:
                     results = list(ex.map(lambda t: run_task(
                         *t, day, deadline, lookback=DAILY_LOOKBACK_DAYS if t in pinned else 1,
-                        model=task.get("model")),
+                        model=task.get("model"), local_only=daily_news),
                         batch))
-                if daily_news and any(r.get("items") for r in results):
+                if daily_news:
+                    saved.update(r["title"] for r in results if r.get("items"))
+                    complete = all(t[1] in saved for t in news)
+                if daily_news and complete:
                     recorded = queue_call("news-ran")
                     if not recorded or recorded[0]:
                         raise ValueError("could not record daily news completion")
-                    save_rotation(selected)
                 u = fresh_usage()
                 delta = (u["five_pct"] or 0) - before
                 if delta > 0:
-                    per_task = delta / len(batch)
+                    per_task = delta / max(1, len(batch))
             for r in results:
                 total_cost += r["cost"]
                 for k, v in r.get("tokens", {}).items():
@@ -1519,7 +1591,9 @@ def cmd_run(dry_run, *, daily_news=False):
                 log("task", **r)
             vault_append(note, f"- 5h now {u['five_pct']}% (batch of {len(results)}: +{delta:.0f}pp)\n")
             if daily_news:
-                why = "daily news saved" if tasks_done else "no news saved, retry next slot"
+                if pending:
+                    continue
+                why = "daily news saved" if complete else "incomplete digest, awaiting catch-up"
                 break
 
         cost_total = "cost n/a" if AGENT == "codex" else f"${total_cost:.2f}"
@@ -1702,7 +1776,7 @@ def cmd_status():
         print("schedule:", entry)
         task = daily_request()
         print("daily news:", ("eligible" if ok else why) if task else "disabled or already collected")
-        print("rotating topics:", ", ".join(t[1] for t in news if t[1] not in PAPER_TASKS))
+        print("daily topics:", ", ".join(t[1] for t in news))
         return 0
     task = next_work(sorted(k for k, n in read_fails().items() if n >= MAX_VAULT_ATTEMPTS))
     print(f"queue's next task: {describe(task)}")
