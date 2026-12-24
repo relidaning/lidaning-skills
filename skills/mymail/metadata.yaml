@@ -1,0 +1,4 @@
+name: mymail
+description: Search and read the local MyMail cache and summarize email.
+scope: global
+tags: [mail, email, mymail]

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MyMail"
+  short_description: "Search and summarize local MyMail messages"
+  default_prompt: "Use $mymail to summarize my unread inbox."

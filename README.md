@@ -13,6 +13,7 @@ file — the standard [Agent Skills](https://agentskills.io) format.
 | `memory-orchestrate` | project | Project memory: session log, core concepts, user-stated memories. |
 | `learning-instruct` | project | Structured learning tutor with goal setting, teaching steps, and quizzes. |
 | `model-switch` | project | Route Claude Code requests to DeepSeek, GLM, Kimi, or OpenRouter. |
+| `mymail` | global | Search and read cached MyMail messages, summarize unread mail and draft replies in chat. |
 | `obsidian-local` | project | Local Obsidian vault via REST API MCP — search, read, create, update notes. |
 | `rag-chroma` | project | General-purpose RAG: ingest docs/URLs/PDFs, embed, store, retrieve. |
 | `sub-maxer` | project | Documents/manages the keep-alive pings + opportunistic-work loop for Pro/Max limits. |

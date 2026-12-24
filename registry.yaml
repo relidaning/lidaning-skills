@@ -31,3 +31,5 @@ skills:
     path: skills/skill-bench
   - name: git-rules
     path: skills/git-rules
+  - name: mymail
+    path: skills/mymail
